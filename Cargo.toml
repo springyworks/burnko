@@ -17,6 +17,7 @@ members = [
 exclude = [
     "examples/notebook",
     "examples/raspberry-pi-pico", # will cause xtask issues otherwise
+    "crates/burn-rocm", # Temporarily exclude ROCm (HIP) backend: focusing on WGPU + CUDA on RTX2070
 ]
 
 [workspace.package]
