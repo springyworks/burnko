@@ -7,50 +7,78 @@ on:
     tags:
       - 'v*.*.*' # Run when a new version is being published
 
-env:
-  #
-  # Dependency versioning
-  #
-
-  # careful version
-  CAREFUL_VERSION: "0.4.8"
-
+# Only run on original repo with proper setup
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  cargo-careful:
-
+  check-prerequisites:
     runs-on: ubuntu-latest
+    outputs:
+      should-run: ${{ steps.check.outputs.should-run }}
+    steps:
+      - name: Check if should run
+        id: check
+        run: |
+          # Only run on upstream repo or if explicitly enabled
+          if [[ "${{ github.repository }}" == "tracel-ai/burn" ]] || [[ "${{ vars.ENABLE_VULNERABILITY_CHECKS }}" == "true" ]]; then
+            echo "should-run=true" >> $GITHUB_OUTPUT
+          else
+            echo "should-run=false" >> $GITHUB_OUTPUT
+            echo "Skipping vulnerability checks on fork. Set ENABLE_VULNERABILITY_CHECKS=true to enable."
+          fi
 
+  cargo-careful:
+    needs: check-prerequisites
+    if: needs.check-prerequisites.outputs.should-run == 'true'
+    runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
 
     - name: Install Rust nightly
       uses: dtolnay/rust-toolchain@nightly
       with:
-        toolchain: nightly
         components: rustfmt, rust-src
 
+    # Skip llvmpipe setup on forks since custom action may not work
     - name: Install llvmpipe and lavapipe
+      if: github.repository == 'tracel-ai/burn'
       uses: tracel-ai/github-actions/setup-llvmpipe-lavapipe@v3
 
     - name: Install cargo-careful
       env:
+        CAREFUL_VERSION: "0.4.8"
         CAREFUL_LINK: https://github.com/RalfJung/cargo-careful/releases/download
       run: |
         curl -L "$CAREFUL_LINK/v$CAREFUL_VERSION/cargo-careful.x86_64-unknown-linux-musl" \
-        --output $HOME/.cargo/bin/cargo-careful
+          --output $HOME/.cargo/bin/cargo-careful
         chmod +x $HOME/.cargo/bin/cargo-careful
 
     - name: Run cargo-careful
       # Looking for undefined behaviours
       run: cargo +nightly careful test
 
-  address-sanitizer:
-
+  sanitizers:
+    needs: check-prerequisites
+    if: needs.check-prerequisites.outputs.should-run == 'true'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer:
+          - name: address
+            rustflags: "-Zsanitizer=address -Copt-level=3"
+            rustdocflags: "-Zsanitizer=address"
+          - name: thread
+            rustflags: "-Zsanitizer=thread -Copt-level=3"
+            rustdocflags: "-Zsanitizer=thread"
+          - name: memory
+            rustflags: "-Zsanitizer=memory -Zsanitizer-memory-track-origins -Copt-level=3"
+            rustdocflags: "-Zsanitizer=memory -Zsanitizer-memory-track-origins"
+          - name: safestack
+            rustflags: "-Zsanitizer=safestack -Copt-level=3"
+            rustdocflags: "-Zsanitizer=safestack"
 
     steps:
     - uses: actions/checkout@v4
@@ -58,84 +86,15 @@ jobs:
     - name: Install Rust nightly
       uses: dtolnay/rust-toolchain@nightly
       with:
-        toolchain: nightly
         components: rustfmt, rust-src
 
+    # Skip llvmpipe setup on forks since custom action may not work
     - name: Install llvmpipe and lavapipe
+      if: github.repository == 'tracel-ai/burn'
       uses: tracel-ai/github-actions/setup-llvmpipe-lavapipe@v3
 
-    - name: Run AddressSanitizer
+    - name: Run ${{ matrix.sanitizer.name }} sanitizer
       env:
-        RUSTFLAGS: -Zsanitizer=address -Copt-level=3
-        RUSTDOCFLAGS: -Zsanitizer=address
-      # Looking for memory vulnerabilities
-      run: cargo test -Zbuild-std --target x86_64-unknown-linux-gnu -- --nocapture
-
-  thread-sanitizer:
-
-    runs-on: ubuntu-latest
-
-    steps:
-    - uses: actions/checkout@v4
-
-    - name: Install Rust nightly
-      uses: dtolnay/rust-toolchain@nightly
-      with:
-        toolchain: nightly
-        components: rustfmt, rust-src
-
-    - name: Install llvmpipe and lavapipe
-      uses: tracel-ai/github-actions/setup-llvmpipe-lavapipe@v3
-
-    - name: Run ThreadSanitizer
-      env:
-        RUSTFLAGS: -Zsanitizer=thread -Copt-level=3
-        RUSTDOCFLAGS: -Zsanitizer=thread
-      # Looking for data race among threads
-      run: cargo test -Zbuild-std --target x86_64-unknown-linux-gnu -- --nocapture
-
-  memory-sanitizer:
-
-    runs-on: ubuntu-latest
-
-    steps:
-    - uses: actions/checkout@v4
-
-    - name: Install Rust nightly
-      uses: dtolnay/rust-toolchain@nightly
-      with:
-        toolchain: nightly
-        components: rustfmt, rust-src
-
-    - name: Install llvmpipe and lavapipe
-      uses: tracel-ai/github-actions/setup-llvmpipe-lavapipe@v3
-
-    - name: Run MemorySanitizer
-      env:
-        RUSTFLAGS: -Zsanitizer=memory -Zsanitizer-memory-track-origins -Copt-level=3
-        RUSTDOCFLAGS: -Zsanitizer=memory -Zsanitizer-memory-track-origins
-      # Looking for unitialized memory.
-      run: cargo test -Zbuild-std --target x86_64-unknown-linux-gnu -- --nocapture
-
-  safe-stack:
-
-    runs-on: ubuntu-latest
-
-    steps:
-    - uses: actions/checkout@v4
-
-    - name: Install Rust nightly
-      uses: dtolnay/rust-toolchain@nightly
-      with:
-        toolchain: nightly
-        components: rustfmt, rust-src
-
-    - name: Install llvmpipe and lavapipe
-      uses: tracel-ai/github-actions/setup-llvmpipe-lavapipe@v3
-
-    - name: Run SafeStack
-      env:
-        RUSTFLAGS: -Zsanitizer=safestack -Copt-level=3
-        RUSTDOCFLAGS: -Zsanitizer=safestack
-      # Provides backward edge control flow protection
+        RUSTFLAGS: ${{ matrix.sanitizer.rustflags }}
+        RUSTDOCFLAGS: ${{ matrix.sanitizer.rustdocflags }}
       run: cargo test -Zbuild-std --target x86_64-unknown-linux-gnu -- --nocapture

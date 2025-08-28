@@ -8,28 +8,31 @@ jobs:
   update-cargo-lock-file:
     name: Update Cargo.lock file
     runs-on: ubuntu-latest
+    # Only run on the original repo, not forks
+    if: github.repository == 'tracel-ai/burn'
     steps:
       - uses: actions/checkout@v4
-      # unmaintained since 2023
-      - uses: actions-rs/toolchain@v1
-        with:
-          toolchain: stable
-      # we use a GitHub app token so that other workflows can react to the
-      # creation of the Pull Request.
-      # Following these guidelines -> https://github.com/peter-evans/create-pull-request/blob/main/docs/concepts-guidelines.md#authenticating-with-github-app-generated-tokens
-      # For additional info -> https://github.com/actions/create-github-app-token
+      
+      # Use modern rust toolchain action
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      
+      # Try GitHub app token first, fallback to GITHUB_TOKEN
       - name: generate GitHub app token
         id: generate-app-token
+        if: vars.UPDATE_CARGO_LOCK_APP_ID != ''
         uses: actions/create-github-app-token@v2
         with:
           app-id: ${{ secrets.UPDATE_CARGO_LOCK_APP_ID }}
           private-key: ${{ secrets.UPDATE_CARGO_LOCK_APP_PRIVATE_KEY }}
+      
       - name: cargo update
         run: cargo update
+      
       - name: create pull request
         uses: peter-evans/create-pull-request@v7
         with:
-          token: ${{ steps.generate-app-token.outputs.token }}
+          token: ${{ steps.generate-app-token.outputs.token || github.token }}
           branch: "create-pull-request/update-cargo-lock"
           title: "Cargo.lock update"
           body: |
